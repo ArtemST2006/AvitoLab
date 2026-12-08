@@ -17,6 +17,7 @@ type positionRequester interface {
 	RequestPosition(context.Context, uuid.UUID, uuid.UUID) error
 }
 
+// Pool runs workers that send queued position requests.
 type Pool struct {
 	queue     *Queue
 	requester positionRequester
@@ -30,6 +31,7 @@ type Pool struct {
 	done   chan struct{}
 }
 
+// NewPool configures the number of workers and the timeout for each request.
 func NewPool(queue *Queue, requester positionRequester, metrics requestMetrics, log *slog.Logger, workers int, timeout time.Duration) *Pool {
 	return &Pool{
 		queue:     queue,
@@ -42,6 +44,7 @@ func NewPool(queue *Queue, requester positionRequester, metrics requestMetrics, 
 	}
 }
 
+// Start launches the workers with ctx controlling their lifetime.
 func (p *Pool) Start(ctx context.Context) {
 	for i := 0; i < p.workers; i++ {
 		p.wg.Add(1)
@@ -107,6 +110,7 @@ func (p *Pool) process(ctx context.Context, task queuedTrip) {
 	p.metrics.Request(ctx, result, time.Since(started))
 }
 
+// Wait waits for all workers to exit or for ctx to end.
 func (p *Pool) Wait(ctx context.Context) error {
 	select {
 	case <-p.done:
@@ -116,6 +120,7 @@ func (p *Pool) Wait(ctx context.Context) error {
 	}
 }
 
+// ActiveWorkers returns the number of workers processing position requests.
 func (p *Pool) ActiveWorkers() int64 {
 	return p.active.Load()
 }

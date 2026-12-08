@@ -59,6 +59,7 @@ type IdempotencyRecord struct {
 	CreatedAt time.Time
 }
 
+// StaleTrip identifies an active trip and its driver for a position request.
 type StaleTrip struct {
 	TripID   uuid.UUID
 	DriverID uuid.UUID

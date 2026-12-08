@@ -10,6 +10,7 @@ import (
 	"github.com/ArtemST2006/AvitoLab/internal/model"
 )
 
+// ListStale returns active trips whose last position or start time is older than staleAfter.
 func (r *Repository) ListStale(ctx context.Context, staleAfter time.Duration) ([]model.StaleTrip, error) {
 	query, args, err := squirrel.StatementBuilder.PlaceholderFormat(squirrel.Dollar).
 		Select("id", "driver_id").

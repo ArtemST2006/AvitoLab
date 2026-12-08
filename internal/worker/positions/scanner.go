@@ -15,6 +15,7 @@ type Ticker interface {
 	Stop()
 }
 
+// ScannerOption configures a scanner before it starts running.
 type ScannerOption func(*Scanner)
 
 // WithTickerFactory replaces the clock used by Run. Configure it before calling Run.
@@ -26,6 +27,7 @@ type realTicker struct{ *time.Ticker }
 
 func (t realTicker) Chan() <-chan time.Time { return t.C }
 
+// Scanner periodically finds stale trip positions and queues requests for updates.
 type Scanner struct {
 	trips        staleTripRepository
 	queue        enqueuer
@@ -38,6 +40,7 @@ type Scanner struct {
 	newTicker    func(time.Duration) Ticker
 }
 
+// NewScanner configures the scan interval, staleness threshold, and query timeout.
 func NewScanner(
 	trips staleTripRepository,
 	queue enqueuer,

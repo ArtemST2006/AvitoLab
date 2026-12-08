@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -33,14 +34,26 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	var listenerConfig net.ListenConfig
+	grpcListener, err := listenerConfig.Listen(ctx, "tcp", cfg.GRPCAddress)
+	if err != nil {
+		return fmt.Errorf("listen gRPC: %w", err)
+	}
+	defer func() { _ = grpcListener.Close() }()
+
 	app, err := container.New(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("failed to initialize trip service: %w", err)
 	}
-	app.Log.Info("starting trip service", slog.String("address", app.Server.Addr))
+	app.Log.Info("starting trip service",
+		slog.String("address", app.Server.Addr),
+		slog.String("grpc_address", grpcListener.Addr().String()),
+	)
 
-	serverErr := make(chan error, 1)
+	serverErr := make(chan error, 2)
 	go func() { serverErr <- app.Server.ListenAndServe() }()
+	go func() { serverErr <- app.GRPCServer.Serve(grpcListener) }()
+
 	var serveErr error
 	select {
 	case <-ctx.Done():
@@ -53,11 +66,26 @@ func run() error {
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
 	defer cancel()
+
+	app.GRPCHealth.Shutdown()
+	grpcStopped := make(chan struct{})
+	go func() {
+		app.GRPCServer.GracefulStop()
+		close(grpcStopped)
+	}()
+
 	var shutdownErr error
 	if err := app.Server.Shutdown(shutdownCtx); err != nil {
 		_ = app.Server.Close()
 		shutdownErr = fmt.Errorf("shut down HTTP server: %w", err)
 	}
+
+	select {
+	case <-grpcStopped:
+	case <-shutdownCtx.Done():
+		return errors.Join(serveErr, shutdownErr, fmt.Errorf("shut down gRPC server: %w", shutdownCtx.Err()))
+	}
+
 	closeErr := app.Close(shutdownCtx)
 	if closeErr != nil {
 		app.Log.Error("resource shutdown failed", slog.Any("error", closeErr))

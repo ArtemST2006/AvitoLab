@@ -8,8 +8,17 @@ import (
 	"log/slog"
 	"net/http"
 
+	"google.golang.org/grpc"
+	grpchealth "google.golang.org/grpc/health"
+
 	"github.com/ArtemST2006/AvitoLab/internal/config"
 	"github.com/ArtemST2006/AvitoLab/internal/gateway/push"
+	grpctrip "github.com/ArtemST2006/AvitoLab/internal/grpc/trip"
+	grpcaddposition "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/addposition"
+	grpccreate "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/create"
+	grpcfinish "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/finish"
+	grpcget "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/get"
+	grpclistpositions "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/listpositions"
 	"github.com/ArtemST2006/AvitoLab/internal/http/health"
 	httplistposition "github.com/ArtemST2006/AvitoLab/internal/http/position/list"
 	httpsaveposition "github.com/ArtemST2006/AvitoLab/internal/http/position/save"
@@ -36,6 +45,9 @@ type App struct {
 	Server *http.Server
 	Log    *slog.Logger
 	close  func(context.Context) error
+
+	GRPCServer *grpc.Server
+	GRPCHealth *grpchealth.Server
 }
 
 // Close releases the application's resources.
@@ -56,6 +68,12 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		if shutdownErr := shutdown(shutdownCtx); shutdownErr != nil {
 			log.Error("OpenTelemetry shutdown failed", slog.Any("error", shutdownErr))
 		}
+	}
+
+	grpcInterceptors, err := grpctrip.UnaryInterceptors(log)
+	if err != nil {
+		cleanupTelemetry()
+		return nil, fmt.Errorf("initialize gRPC interceptors: %w", err)
 	}
 
 	pool, err := postgres.NewPool(ctx, cfg.Database)
@@ -83,7 +101,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	}
 
 	positionQueue := positionworker.NewQueue(cfg.PositionQueueSize)
-	pushGateway, err := push.New(cfg.PushHTTPURL, cfg.PushRequestTimeout)
+	pushGateway, err := push.New(cfg.PushGRPCAddress, cfg.PushRequestTimeout)
 	if err != nil {
 		_ = activeTrips.Unregister()
 		pool.Close()
@@ -151,6 +169,15 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("initialize HTTP router: %w", err)
 	}
 
+	queryTimeout := cfg.Database.QueryTimeout
+	grpcServer, grpcHealth := grpctrip.NewServer(grpctrip.Handlers{
+		Create:        grpccreate.New(createUC, log, queryTimeout),
+		Get:           grpcget.New(getUC, log, queryTimeout),
+		Finish:        grpcfinish.New(finishUC, log, queryTimeout),
+		AddPosition:   grpcaddposition.New(savePositionUC, positionQueue, positionMetrics, log, queryTimeout),
+		ListPositions: grpclistpositions.New(listPositionsUC, log, queryTimeout),
+	}, grpcInterceptors)
+
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	scannerCtx, cancelScanner := context.WithCancel(context.Background())
 	scannerDone := make(chan struct{})
@@ -169,7 +196,9 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 			WriteTimeout:      cfg.HTTPServer.WriteTimeout,
 			IdleTimeout:       cfg.HTTPServer.IdleTimeout,
 		},
-		Log: log,
+		GRPCServer: grpcServer,
+		GRPCHealth: grpcHealth,
+		Log:        log,
 		close: func(ctx context.Context) error {
 			cancelScanner()
 			<-scannerDone

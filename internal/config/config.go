@@ -16,15 +16,16 @@ type Config struct {
 
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" env:"SHUTDOWN_TIMEOUT" env-required:"true"`
 
-	HTTPServer HTTPServer `yaml:"http-server"`
-	Database   Database   `yaml:"database"`
+	HTTPServer  HTTPServer `yaml:"http-server"`
+	GRPCAddress string     `env:"GRPC_ADDR" env-required:"true"`
+	Database    Database   `yaml:"database"`
 
 	PositionStaleAfter    time.Duration `env:"POSITION_STALE_AFTER" env-default:"60s"`
 	PositionCheckInterval time.Duration `env:"POSITION_CHECK_INTERVAL" env-default:"30s"`
 
 	PositionWorkers    int           `env:"POSITION_WORKERS" env-default:"4"`
 	PositionQueueSize  int           `env:"POSITION_QUEUE_SIZE" env-default:"100"`
-	PushHTTPURL        string        `env:"PUSH_HTTP_URL" env-required:"true"`
+	PushGRPCAddress    string        `env:"PUSH_GRPC_ADDR" env-required:"true"`
 	PushRequestTimeout time.Duration `env:"PUSH_REQUEST_TIMEOUT" env-default:"1s"`
 }
 

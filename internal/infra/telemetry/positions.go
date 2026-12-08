@@ -16,6 +16,7 @@ type PositionMetrics struct {
 	duration metric.Float64Histogram
 }
 
+// NewPositionMetrics creates instruments for saved positions and push requests.
 func NewPositionMetrics() (*PositionMetrics, error) {
 	meter := otel.Meter("tripgo/positions")
 	saved, err := meter.Int64Counter("tripgo.positions.saved", metric.WithUnit("{position}"))
@@ -33,14 +34,17 @@ func NewPositionMetrics() (*PositionMetrics, error) {
 	return &PositionMetrics{saved: saved, requests: requests, duration: duration}, nil
 }
 
+// Saved counts a committed position.
 func (m *PositionMetrics) Saved(ctx context.Context) {
 	m.saved.Add(ctx, 1)
 }
 
+// Dropped counts a position request discarded by the queue.
 func (m *PositionMetrics) Dropped(ctx context.Context) {
 	m.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "dropped")))
 }
 
+// Request records the outcome and duration of an attempted push request.
 func (m *PositionMetrics) Request(ctx context.Context, result string, elapsed time.Duration) {
 	attrs := metric.WithAttributes(attribute.String("result", result))
 	m.requests.Add(ctx, 1, attrs)

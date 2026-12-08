@@ -96,6 +96,7 @@ linters:
       rules:
         - name: var-naming
           disabled: true
+        - name: exported
 
     unparam:
       check-exported: true
@@ -106,7 +107,6 @@ linters:
   exclusions:
     generated: lax
     presets:
-      - comments
       - common-false-positives
       - legacy
       - std-error-handling
@@ -131,7 +131,10 @@ formatters:
         - default
         - localmodule
     gofumpt:
-      extra-rules: true
+      extra:
+        group-params: true
+        clothe-returns: true
+        balance-calls: true
 
   exclusions:
     generated: lax

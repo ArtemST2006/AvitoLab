@@ -7,6 +7,7 @@ import (
 	"github.com/ArtemST2006/AvitoLab/internal/model"
 )
 
+// UseCase saves positions reported for active trips.
 type UseCase struct {
 	trips     tripRepository
 	positions positionRepository
@@ -19,6 +20,7 @@ func New(position positionRepository, trips tripRepository, tx txManager) *UseCa
 	return u
 }
 
+// Execute saves the point and advances the trip's last position time in one transaction.
 func (u *UseCase) Execute(ctx context.Context, input model.SavePositionInput) (model.Position, error) {
 	var position model.Position
 

@@ -11,7 +11,7 @@ export
 GOOSE = $(GO) tool goose -dir $(MIGRATIONS_DIR)
 
 .DEFAULT_GOAL := help
-.PHONY: help install build run format lint test test-integration generate migrate migrate-down migrate-status migrate-create dashboard
+.PHONY: help install build run format lint test test-integration generate proto-generate migrate migrate-down migrate-status migrate-create dashboard
 
 help: ## Показать список команд
 	@grep -hE '^[a-zA-Z_-]+:.*## ' $(MAKEFILE_LIST) | awk 'BEGIN {FS = ":.*## "}; {printf "  %-15s %s\n", $$1, $$2}'
@@ -58,12 +58,28 @@ migrate-create: ## Создать SQL-миграцию, имя передает�
 	@test -n "$(NAME)" || { echo "Укажите имя: make migrate-create NAME=create_trips"; exit 1; }
 	$(GOOSE) create $(NAME) sql
 
-generate: ## Сгенерировать OpenAPI-код и моки
+generate: proto-generate ## Сгенерировать OpenAPI-код, моки и protobuf
 	$(GO) tool oapi-codegen \
-	-generate types,chi-server,spec \
-	-package api \
-	-o internal/generated/api.gen.go \
-	contracts/openapi/trip-service.openapi.yaml
+		-generate types,chi-server,spec \
+		-package api \
+		-o internal/generated/api.gen.go \
+		contracts/openapi/trip-service.openapi.yaml
 	$(GO) generate ./internal/...
+
+proto-generate: ## Сгенерировать Go-код для gRPC-контрактов Trip и Push
+	@set -e; \
+		plugin_dir=$$(mktemp -d); \
+		trap 'rm -rf "$$plugin_dir"' EXIT; \
+		$(GO) build -o "$$plugin_dir/" \
+			google.golang.org/protobuf/cmd/protoc-gen-go \
+			google.golang.org/grpc/cmd/protoc-gen-go-grpc; \
+		protoc \
+			--plugin=protoc-gen-go="$$plugin_dir/protoc-gen-go" \
+			--plugin=protoc-gen-go-grpc="$$plugin_dir/protoc-gen-go-grpc" \
+			--go_out=internal/generated --go_opt=paths=source_relative \
+			--go-grpc_out=internal/generated --go-grpc_opt=paths=source_relative \
+			-I contracts/proto \
+			contracts/proto/trip/v1/trip_service.proto \
+			contracts/proto/push/v1/push.proto
 
 # TODO: tripgoctl environment start / stop

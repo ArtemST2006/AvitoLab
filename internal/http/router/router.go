@@ -51,6 +51,7 @@ func (s *Server) FinishTrip(w http.ResponseWriter, r *http.Request, id api.TripI
 	s.Finish.Handle(w, r, id)
 }
 
+// CreateTripPosition delegates to the position-saving handler.
 func (s *Server) CreateTripPosition(w http.ResponseWriter, r *http.Request, id api.TripId) {
 	s.SavePosition.Handle(w, r, id)
 }

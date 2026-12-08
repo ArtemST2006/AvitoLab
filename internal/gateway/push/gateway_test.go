@@ -2,91 +2,80 @@ package push
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
-	"net/http"
-	"net/http/httptest"
+	"net"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	pushv1 "github.com/ArtemST2006/AvitoLab/internal/generated/push/v1"
 )
 
-func TestGatewayRequestsPosition(t *testing.T) {
-	type requestBody struct {
-		RequestID   string            `json:"request_id"`
-		RecipientID string            `json:"recipient_id"`
-		Kind        string            `json:"kind"`
-		Data        map[string]string `json:"data"`
-	}
-	type receivedRequest struct {
-		method      string
-		path        string
-		contentType string
-		body        requestBody
-	}
-	received := make(chan receivedRequest, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body requestBody
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Errorf("decode push request: %v", err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		received <- receivedRequest{
-			method: r.Method, path: r.URL.Path,
-			contentType: r.Header.Get("Content-Type"), body: body,
-		}
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	t.Cleanup(server.Close)
-	gateway, err := New(server.URL, time.Second)
-	require.NoError(t, err)
-	t.Cleanup(gateway.Close)
-
-	driverID, tripID := uuid.New(), uuid.New()
-	require.NoError(t, gateway.RequestPosition(context.Background(), driverID, tripID))
-	got := <-received
-	require.Equal(t, http.MethodPost, got.method)
-	require.Equal(t, "/api/v1/push", got.path)
-	require.Equal(t, "application/json", got.contentType)
-	require.Equal(t, driverID.String(), got.body.RecipientID)
-	require.Equal(t, "REQUEST_POSITION", got.body.Kind)
-	require.Equal(t, tripID.String(), got.body.Data["trip_id"])
-	_, err = uuid.Parse(got.body.RequestID)
-	require.NoError(t, err)
+type pushStub struct {
+	pushv1.UnimplementedPushServiceServer
+	send func(context.Context, *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error)
 }
 
-func TestGatewaySeparatesHTTPStatusAndTransportErrors(t *testing.T) {
-	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
-		t.Run(http.StatusText(status), func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(status)
-			}))
-			t.Cleanup(server.Close)
-			gateway, err := New(server.URL, time.Second)
-			require.NoError(t, err)
-			t.Cleanup(gateway.Close)
+func (s pushStub) SendPush(ctx context.Context, req *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+	return s.send(ctx, req)
+}
 
-			err = gateway.RequestPosition(context.Background(), uuid.New(), uuid.New())
-			var statusErr *StatusError
-			require.ErrorAs(t, err, &statusErr)
-			require.Equal(t, status, statusErr.StatusCode)
-		})
-	}
+func startGateway(t *testing.T, stub pushStub, timeout time.Duration) *Gateway {
+	t.Helper()
+	var cfg net.ListenConfig
+	listener, err := cfg.Listen(t.Context(), "tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	server := grpc.NewServer()
+	pushv1.RegisterPushServiceServer(server, stub)
+	t.Cleanup(server.GracefulStop)
+	go func() { _ = server.Serve(listener) }()
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusAccepted)
-	}))
-	gateway, err := New(server.URL, time.Second)
+	gateway, err := New(listener.Addr().String(), timeout)
 	require.NoError(t, err)
 	t.Cleanup(gateway.Close)
-	server.Close()
+	return gateway
+}
 
-	err = gateway.RequestPosition(context.Background(), uuid.New(), uuid.New())
-	var statusErr *StatusError
-	require.Error(t, err)
-	require.False(t, errors.As(err, &statusErr))
-	require.ErrorContains(t, err, "push transport")
+func TestGatewayRequestPosition(t *testing.T) {
+	for _, code := range []codes.Code{codes.OK, codes.Unavailable, codes.DeadlineExceeded, codes.ResourceExhausted} {
+		t.Run(code.String(), func(t *testing.T) {
+			received := make(chan *pushv1.SendPushRequest, 1)
+			gateway := startGateway(t, pushStub{
+				send: func(_ context.Context, req *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+					received <- req
+					return &pushv1.SendPushResponse{}, status.Error(code, "test response")
+				},
+			}, time.Second)
+
+			driverID, tripID := uuid.New(), uuid.New()
+			err := gateway.RequestPosition(t.Context(), driverID, tripID)
+			require.Equal(t, code, status.Code(err))
+			select {
+			case req := <-received:
+				require.Equal(t, driverID.String(), req.GetRecipientId())
+				require.Equal(t, pushv1.PushKind_PUSH_KIND_REQUEST_POSITION, req.GetKind())
+				require.Equal(t, tripID.String(), req.GetData()["trip_id"])
+				_, parseErr := uuid.Parse(req.GetRequestId())
+				require.NoError(t, parseErr)
+			default:
+				t.Fatal("Push Service did not receive SendPush")
+			}
+		})
+	}
+}
+
+func TestGatewayRequestTimeout(t *testing.T) {
+	gateway := startGateway(t, pushStub{
+		send: func(ctx context.Context, _ *pushv1.SendPushRequest) (*pushv1.SendPushResponse, error) {
+			<-ctx.Done()
+			return nil, status.Error(codes.DeadlineExceeded, "test deadline")
+		},
+	}, 50*time.Millisecond)
+
+	err := gateway.RequestPosition(t.Context(), uuid.New(), uuid.New())
+	require.Equal(t, codes.DeadlineExceeded, status.Code(err))
 }

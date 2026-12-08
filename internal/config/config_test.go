@@ -61,7 +61,8 @@ func setValidEnvironment(t *testing.T) {
 		"DATABASE_MAX_CONN_LIFETIME": "30m",
 		"DATABASE_CONNECT_TIMEOUT":   "5s",
 		"DATABASE_QUERY_TIMEOUT":     "3s",
-		"PUSH_HTTP_URL":              "http://localhost:8090",
+		"PUSH_GRPC_ADDR":             "localhost:9095",
+		"GRPC_ADDR":                  ":9091",
 	} {
 		t.Setenv(name, value)
 	}
