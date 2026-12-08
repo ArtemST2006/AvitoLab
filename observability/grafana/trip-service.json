@@ -442,7 +442,7 @@
       "id": 11,
       "type": "timeseries",
       "title": "Проверки поездок · по результату",
-      "description": "Скорость постановки в очередь: queued, duplicate и dropped; окно 5 минут.",
+      "description": "Результаты постановки в очередь за 5 минут. Серия dropped показывает скорость отбрасывания задач при переполнении очереди.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -478,7 +478,7 @@
       "id": 12,
       "type": "timeseries",
       "title": "Запросы координат · по результату",
-      "description": "Скорость успешных и ошибочных запросов, а также задач, сброшенных до отправки; окно 5 минут.",
+      "description": "Скорость успешных и ошибочных запросов, а также отмен задач до отправки. Окно 5 минут.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -505,7 +505,7 @@
           "refId": "A",
           "editorMode": "code",
           "range": true,
-          "expr": "sum by (result) (rate(tripgo_position_requests_total{exported_job=\"tripgo/trip-service\"}[5m]))",
+          "expr": "sum by (result) (rate(tripgo_position_requests_total{exported_job=\"tripgo/trip-service\",result=~\"success|error|cancelled\"}[5m]))",
           "legendFormat": "{{result}}"
         }
       ]

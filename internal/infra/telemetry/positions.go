@@ -9,7 +9,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// PositionMetrics records committed positions and Push Service attempts.
+// PositionMetrics records committed positions and position request outcomes.
 type PositionMetrics struct {
 	saved    metric.Int64Counter
 	requests metric.Int64Counter
@@ -37,8 +37,8 @@ func (m *PositionMetrics) Saved(ctx context.Context) {
 	m.saved.Add(ctx, 1)
 }
 
-func (m *PositionMetrics) Dropped(ctx context.Context) {
-	m.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "dropped")))
+func (m *PositionMetrics) Cancelled(ctx context.Context) {
+	m.requests.Add(ctx, 1, metric.WithAttributes(attribute.String("result", "cancelled")))
 }
 
 func (m *PositionMetrics) Request(ctx context.Context, result string, elapsed time.Duration) {

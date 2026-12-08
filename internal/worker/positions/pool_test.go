@@ -1,6 +1,7 @@
 package positions
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"log/slog"
@@ -19,6 +20,19 @@ type requesterFunc func(context.Context, uuid.UUID, uuid.UUID) error
 
 func (f requesterFunc) RequestPosition(ctx context.Context, driverID, tripID uuid.UUID) error {
 	return f(ctx, driverID, tripID)
+}
+
+type requestMetricsRecorder struct {
+	results   chan string
+	cancelled atomic.Int32
+}
+
+func (m *requestMetricsRecorder) Cancelled(context.Context) {
+	m.cancelled.Add(1)
+}
+
+func (m *requestMetricsRecorder) Request(_ context.Context, result string, _ time.Duration) {
+	m.results <- result
 }
 
 func waitForPool(t *testing.T, pool *Pool) {
@@ -49,7 +63,7 @@ func TestPoolUsesFixedNumberOfWorkers(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	metrics := &requestMetricsRecorder{results: make(chan string, 3), dropped: make(chan struct{}, 1)}
+	metrics := &requestMetricsRecorder{results: make(chan string, 3)}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	pool := NewPool(queue, requester, metrics, slog.Default(), 2, 5*time.Second)
@@ -79,11 +93,13 @@ func TestPoolSkipsCancelledQueuedTrip(t *testing.T) {
 		calls.Add(1)
 		return nil
 	})
-	metrics := &requestMetricsRecorder{results: make(chan string, 1), dropped: make(chan struct{}, 1)}
+	metrics := &requestMetricsRecorder{results: make(chan string, 1)}
 	pool := NewPool(queue, requester, metrics, slog.Default(), 1, time.Second)
 	pool.Start(context.Background())
 	waitForPool(t, pool)
 	require.Zero(t, calls.Load())
+	require.EqualValues(t, 1, metrics.cancelled.Load())
+	require.Empty(t, metrics.results)
 }
 
 func TestPoolContinuesAfterPushError(t *testing.T) {
@@ -101,7 +117,7 @@ func TestPoolContinuesAfterPushError(t *testing.T) {
 		}
 		return nil
 	})
-	metrics := &requestMetricsRecorder{results: make(chan string, 2), dropped: make(chan struct{}, 1)}
+	metrics := &requestMetricsRecorder{results: make(chan string, 2)}
 	pool := NewPool(queue, requester, metrics, slog.Default(), 1, time.Second)
 	pool.Start(context.Background())
 	waitForPool(t, pool)
@@ -110,9 +126,51 @@ func TestPoolContinuesAfterPushError(t *testing.T) {
 	require.Equal(t, "success", receiveTestValue(t, metrics.results))
 }
 
+func TestPoolContinuesAfterPushPanic(t *testing.T) {
+	ctx := t.Context()
+	queue := NewQueue(2)
+	first := model.StaleTrip{TripID: uuid.New(), DriverID: uuid.New()}
+	second := model.StaleTrip{TripID: uuid.New(), DriverID: uuid.New()}
+	require.Equal(t, Queued, queue.TryEnqueue(ctx, first))
+	require.Equal(t, Queued, queue.TryEnqueue(ctx, second))
+
+	calls := make(chan uuid.UUID, 3)
+	shouldPanic := true
+	requester := requesterFunc(func(_ context.Context, _, tripID uuid.UUID) error {
+		calls <- tripID
+		if shouldPanic {
+			shouldPanic = false
+			panic("push client panic")
+		}
+		return nil
+	})
+	metrics := &requestMetricsRecorder{results: make(chan string, 3)}
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	pool := NewPool(queue, requester, metrics, log, 1, time.Second)
+	pool.Start(ctx)
+	t.Cleanup(func() { waitForPool(t, pool) })
+
+	require.Equal(t, first.TripID, receiveTestValue(t, calls))
+	require.Equal(t, "error", receiveTestValue(t, metrics.results))
+	require.Equal(t, second.TripID, receiveTestValue(t, calls))
+	require.Equal(t, "success", receiveTestValue(t, metrics.results))
+
+	require.Equal(t, Queued, queue.TryEnqueue(ctx, first))
+	queue.Close()
+	waitForPool(t, pool)
+	require.Equal(t, first.TripID, receiveTestValue(t, calls))
+	require.Equal(t, "success", receiveTestValue(t, metrics.results))
+	require.Empty(t, metrics.results)
+	require.Zero(t, pool.ActiveWorkers())
+	require.Contains(t, logs.String(), "level=ERROR")
+	require.Contains(t, logs.String(), `panic="push client panic"`)
+	require.Contains(t, logs.String(), `stack="goroutine `)
+}
+
 func TestPoolExitsWhenContextIsCancelled(t *testing.T) {
 	queue := NewQueue(1)
-	metrics := &requestMetricsRecorder{results: make(chan string, 1), dropped: make(chan struct{}, 1)}
+	metrics := &requestMetricsRecorder{results: make(chan string, 1)}
 	var calls atomic.Int32
 	pool := NewPool(queue, requesterFunc(func(context.Context, uuid.UUID, uuid.UUID) error {
 		calls.Add(1)
@@ -138,7 +196,7 @@ func TestPoolAppliesRequestTimeout(t *testing.T) {
 		errorsSeen <- ctx.Err()
 		return ctx.Err()
 	})
-	metrics := &requestMetricsRecorder{results: make(chan string, 1), dropped: make(chan struct{}, 1)}
+	metrics := &requestMetricsRecorder{results: make(chan string, 1)}
 	pool := NewPool(queue, requester, metrics, slog.Default(), 1, 20*time.Millisecond)
 	pool.Start(context.Background())
 	waitForPool(t, pool)

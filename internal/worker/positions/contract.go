@@ -29,6 +29,6 @@ type staleCheckMetrics interface {
 }
 
 type requestMetrics interface {
-	Dropped(context.Context)
+	Cancelled(context.Context)
 	Request(context.Context, string, time.Duration)
 }

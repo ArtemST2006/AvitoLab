@@ -121,7 +121,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("initialize position pool gauges: %w", err)
 	}
 	scanner := positionworker.NewScanner(
-		repo, positionQueue, staleMetrics, positionMetrics, log,
+		repo, positionQueue, staleMetrics, log,
 		cfg.PositionCheckInterval,
 		cfg.PositionStaleAfter,
 		cfg.Database.QueryTimeout,
