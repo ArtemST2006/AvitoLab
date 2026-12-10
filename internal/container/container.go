@@ -20,6 +20,7 @@ import (
 	grpcfinish "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/finish"
 	grpcget "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/get"
 	grpclistpositions "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/listpositions"
+	"github.com/ArtemST2006/AvitoLab/internal/grpc/trip/watchpositions"
 	"github.com/ArtemST2006/AvitoLab/internal/http/health"
 	httplistposition "github.com/ArtemST2006/AvitoLab/internal/http/position/list"
 	httpsaveposition "github.com/ArtemST2006/AvitoLab/internal/http/position/save"
@@ -29,6 +30,7 @@ import (
 	httpfinish "github.com/ArtemST2006/AvitoLab/internal/http/trip/finish"
 	httpget "github.com/ArtemST2006/AvitoLab/internal/http/trip/get"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/kafka"
+	"github.com/ArtemST2006/AvitoLab/internal/infra/positionstream"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/postgres"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/postgres/transaction"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/telemetry"
@@ -42,19 +44,15 @@ import (
 	positionworker "github.com/ArtemST2006/AvitoLab/internal/worker/positions"
 )
 
-// App owns the HTTP server and cleanup function.
+// App owns the service servers and resources.
 type App struct {
 	Server *http.Server
 	Log    *slog.Logger
 	close  func(context.Context) error
 
-	GRPCServer *grpc.Server
-	GRPCHealth *grpchealth.Server
-}
-
-// Close releases the application's resources.
-func (a *App) Close(ctx context.Context) error {
-	return a.close(ctx)
+	GRPCServer          *grpc.Server
+	GRPCHealth          *grpchealth.Server
+	stopPositionStreams func()
 }
 
 // New is the composition root for concrete dependencies.
@@ -72,7 +70,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		}
 	}
 
-	grpcInterceptors, err := grpctrip.UnaryInterceptors(log)
+	grpcInterceptors, err := grpctrip.ServerInterceptors(log)
 	if err != nil {
 		cleanupTelemetry()
 		return nil, fmt.Errorf("initialize gRPC interceptors: %w", err)
@@ -178,9 +176,13 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		return nil, fmt.Errorf("initialize trip commands handler: %w", err)
 	}
 
+	positionHub := positionstream.New()
+	finishUC := usefinish.WithEventPublishing(usefinish.New(repo, tx, tripMetrics).
+		WithCompletionCallback(positionHub.CloseTrip),
+		eventProducer, log)
+	savePositionUC := usesaveposition.New(positions, repo, tx).
+		WithPublisher(positionHub.Publish)
 	getUC := useget.New(repo)
-	finishUC := usefinish.WithEventPublishing(usefinish.New(repo, tx, tripMetrics), eventProducer, log)
-	savePositionUC := usesaveposition.New(positions, repo, tx)
 	listPositionsUC := uselistposition.New(repo, positions)
 
 	handler, err := router.New(log, &router.Server{
@@ -199,19 +201,21 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 
 	queryTimeout := cfg.Database.QueryTimeout
 	grpcServer, grpcHealth := grpctrip.NewServer(grpctrip.Handlers{
-		Create:        grpccreate.New(createUC, log, queryTimeout),
-		Get:           grpcget.New(getUC, log, queryTimeout),
-		Finish:        grpcfinish.New(finishUC, log, queryTimeout),
-		AddPosition:   grpcaddposition.New(savePositionUC, positionQueue, positionMetrics, log, queryTimeout),
-		ListPositions: grpclistpositions.New(listPositionsUC, log, queryTimeout),
-	}, grpcInterceptors)
+		Create:         grpccreate.New(createUC, log, queryTimeout),
+		Get:            grpcget.New(getUC, log, queryTimeout),
+		Finish:         grpcfinish.New(finishUC, log, queryTimeout),
+		AddPosition:    grpcaddposition.New(savePositionUC, positionQueue, positionMetrics, log, queryTimeout),
+		ListPositions:  grpclistpositions.New(listPositionsUC, log, queryTimeout),
+		WatchPositions: watchpositions.New(getUC, positionHub, log, queryTimeout),
+	}, grpcInterceptors...)
 
-	workerCtx, cancelWorkers := context.WithCancel(context.Background())
-	scannerCtx, cancelScanner := context.WithCancel(context.Background())
+	appCtx := context.WithoutCancel(ctx)
+	workerCtx, cancelWorkers := context.WithCancel(appCtx)
+	scannerCtx, cancelScanner := context.WithCancel(appCtx)
 	scannerDone := make(chan struct{})
 
 	pollCtx, stopPolling := context.WithCancel(ctx)
-	consumerCtx, cancelConsumer := context.WithCancel(context.WithoutCancel(ctx))
+	consumerCtx, cancelConsumer := context.WithCancel(appCtx)
 	consumerDone := make(chan struct{})
 	go func() {
 		defer close(consumerDone)
@@ -232,51 +236,54 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 			WriteTimeout:      cfg.HTTPServer.WriteTimeout,
 			IdleTimeout:       cfg.HTTPServer.IdleTimeout,
 		},
-		GRPCServer: grpcServer,
-		GRPCHealth: grpcHealth,
-		Log:        log,
+		GRPCServer:          grpcServer,
+		GRPCHealth:          grpcHealth,
+		stopPositionStreams: positionHub.Close,
+		Log:                 log,
 		close: func(ctx context.Context) error {
 			stopPolling()
 			cancelScanner()
-			defer cancelConsumer()
 
+			var consumerErr, scannerErr error
 			select {
 			case <-consumerDone:
 			case <-ctx.Done():
-				cancelWorkers()
-				return fmt.Errorf("stop trip commands consumer: %w", ctx.Err())
+				consumerErr = fmt.Errorf("stop trip commands consumer: %w", ctx.Err())
 			}
-			<-scannerDone
+			cancelConsumer()
+			select {
+			case <-scannerDone:
+			case <-ctx.Done():
+				scannerErr = fmt.Errorf("stop position scanner: %w", ctx.Err())
+			}
 
 			positionQueue.Close()
 			workerErr := positionPool.Wait(ctx)
-			if workerErr != nil {
-				cancelWorkers()
-				_ = positionPool.Wait(context.Background())
-			} else {
-				cancelWorkers()
-			}
-			pushGateway.Close()
-			eventProducer.Close()
+			cancelWorkers()
 
-			unregisterErr := errors.Join(positionGauges.Unregister(), activeTrips.Unregister())
-			telemetryErr := shutdown(ctx)
-
-			poolClosed := make(chan struct{})
+			closed := make(chan error, 2)
 			go func() {
+				pushGateway.Close()
+				eventProducer.Close()
+				closed <- nil
+			}()
+			go func() {
+				unregisterErr := errors.Join(positionGauges.Unregister(), activeTrips.Unregister())
+				telemetryErr := shutdown(ctx)
 				pool.Close()
-				close(poolClosed)
+				closed <- errors.Join(unregisterErr, telemetryErr)
 			}()
 
-			select {
-			case <-poolClosed:
-				return errors.Join(workerErr, unregisterErr, telemetryErr)
-			case <-ctx.Done():
-				return errors.Join(
-					workerErr, unregisterErr, telemetryErr,
-					fmt.Errorf("close PostgreSQL pool: %w", ctx.Err()),
-				)
+			closeErr := errors.Join(consumerErr, scannerErr, workerErr)
+			for range cap(closed) {
+				select {
+				case err := <-closed:
+					closeErr = errors.Join(closeErr, err)
+				case <-ctx.Done():
+					return errors.Join(closeErr, fmt.Errorf("close service resources: %w", ctx.Err()))
+				}
 			}
+			return closeErr
 		},
 	}, nil
 }

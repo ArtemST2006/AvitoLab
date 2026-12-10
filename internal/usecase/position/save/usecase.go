@@ -12,12 +12,21 @@ type UseCase struct {
 	trips     tripRepository
 	positions positionRepository
 	tx        txManager
+
+	publish func(model.Position)
 }
 
 // New constructs the package component.
 func New(position positionRepository, trips tripRepository, tx txManager) *UseCase {
 	u := &UseCase{trips: trips, positions: position, tx: tx}
 	return u
+}
+
+// WithPublisher configures a callback for committed positions.
+func (u *UseCase) WithPublisher(publish func(model.Position)) *UseCase {
+	configured := *u
+	configured.publish = publish
+	return &configured
 }
 
 // Execute saves the point and advances the trip's last position time in one transaction.
@@ -42,6 +51,10 @@ func (u *UseCase) Execute(ctx context.Context, input model.SavePositionInput) (m
 	})
 	if err != nil {
 		return model.Position{}, err
+	}
+
+	if u.publish != nil {
+		u.publish(position)
 	}
 
 	return position, nil

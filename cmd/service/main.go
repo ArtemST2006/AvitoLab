@@ -64,31 +64,5 @@ func run() error {
 		}
 	}
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.ShutdownTimeout)
-	defer cancel()
-
-	app.GRPCHealth.Shutdown()
-	grpcStopped := make(chan struct{})
-	go func() {
-		app.GRPCServer.GracefulStop()
-		close(grpcStopped)
-	}()
-
-	var shutdownErr error
-	if err := app.Server.Shutdown(shutdownCtx); err != nil {
-		_ = app.Server.Close()
-		shutdownErr = fmt.Errorf("shut down HTTP server: %w", err)
-	}
-
-	select {
-	case <-grpcStopped:
-	case <-shutdownCtx.Done():
-		return errors.Join(serveErr, shutdownErr, fmt.Errorf("shut down gRPC server: %w", shutdownCtx.Err()))
-	}
-
-	closeErr := app.Close(shutdownCtx)
-	if closeErr != nil {
-		app.Log.Error("resource shutdown failed", slog.Any("error", closeErr))
-	}
-	return errors.Join(serveErr, shutdownErr, closeErr)
+	return errors.Join(serveErr, app.Shutdown(context.WithoutCancel(ctx), cfg.ShutdownTimeout))
 }

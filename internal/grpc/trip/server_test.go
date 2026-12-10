@@ -22,8 +22,14 @@ func TestServerRegistration(t *testing.T) {
 	methods := make([]string, 0, len(info.Methods))
 	for _, method := range info.Methods {
 		methods = append(methods, method.Name)
+		if method.Name == "WatchTripPositions" {
+			require.True(t, method.IsServerStream)
+			require.False(t, method.IsClientStream)
+		}
 	}
-	require.ElementsMatch(t, []string{"CreateTrip", "GetTrip", "FinishTrip", "AddPosition", "ListPositions"}, methods)
+	require.ElementsMatch(t, []string{
+		"CreateTrip", "GetTrip", "FinishTrip", "AddPosition", "ListPositions", "WatchTripPositions",
+	}, methods)
 	require.Contains(t, services, healthv1.Health_ServiceDesc.ServiceName)
 	require.Contains(t, services, "grpc.reflection.v1.ServerReflection")
 

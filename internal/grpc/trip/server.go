@@ -14,20 +14,26 @@ import (
 	"github.com/ArtemST2006/AvitoLab/internal/grpc/trip/finish"
 	"github.com/ArtemST2006/AvitoLab/internal/grpc/trip/get"
 	"github.com/ArtemST2006/AvitoLab/internal/grpc/trip/listpositions"
+	"github.com/ArtemST2006/AvitoLab/internal/grpc/trip/watchpositions"
 )
 
-// Handlers are the transport entry points for the five Trip Service methods.
+// Handlers are the transport entry points for Trip Service.
 type Handlers struct {
-	Create        *create.Handler
-	Get           *get.Handler
-	Finish        *finish.Handler
-	AddPosition   *addposition.Handler
-	ListPositions *listpositions.Handler
+	Create         *create.Handler
+	Get            *get.Handler
+	Finish         *finish.Handler
+	AddPosition    *addposition.Handler
+	ListPositions  *listpositions.Handler
+	WatchPositions *watchpositions.Handler
 }
 
 type server struct {
 	tripv1.UnimplementedTripServiceServer
 	handlers Handlers
+}
+
+func (s *server) WatchTripPositions(req *tripv1.WatchTripPositionsRequest, stream tripv1.TripService_WatchTripPositionsServer) error {
+	return s.handlers.WatchPositions.Handle(req, stream)
 }
 
 func (s *server) CreateTrip(ctx context.Context, req *tripv1.CreateTripRequest) (*tripv1.Trip, error) {

@@ -19,8 +19,8 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// UnaryInterceptors builds the middleware chain for unary RPCs.
-func UnaryInterceptors(log *slog.Logger) (grpc.ServerOption, error) {
+// ServerInterceptors instruments unary and streaming RPCs.
+func ServerInterceptors(log *slog.Logger) ([]grpc.ServerOption, error) {
 	duration, err := otel.Meter("tripgo/grpc").Float64Histogram("rpc.server.duration",
 		metric.WithUnit("s"),
 		metric.WithExplicitBucketBoundaries(0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2, 5),
@@ -29,15 +29,38 @@ func UnaryInterceptors(log *slog.Logger) (grpc.ServerOption, error) {
 		return nil, err
 	}
 
-	return grpc.ChainUnaryInterceptor(
-		traceRPC,
-		logRPC(log),
-		measureRPC(duration),
-		recoverRPC(log),
-	), nil
+	middleware := rpcMiddleware{log: log, duration: duration}
+	return []grpc.ServerOption{
+		grpc.ChainUnaryInterceptor(middleware.unary),
+		grpc.ChainStreamInterceptor(middleware.stream),
+	}, nil
 }
 
-func traceRPC(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+type rpcMiddleware struct {
+	log      *slog.Logger
+	duration metric.Float64Histogram
+}
+
+func (m rpcMiddleware) unary(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (response any, err error) {
+	ctx, span := startRPC(ctx, info.FullMethod)
+	defer m.finishRPC(ctx, info.FullMethod, time.Now(), span, &err)
+	return next(ctx, req)
+}
+
+type streamWithContext struct {
+	grpc.ServerStream
+	ctx context.Context
+}
+
+func (s streamWithContext) Context() context.Context { return s.ctx }
+
+func (m rpcMiddleware) stream(srv any, stream grpc.ServerStream, info *grpc.StreamServerInfo, next grpc.StreamHandler) (err error) {
+	ctx, span := startRPC(stream.Context(), info.FullMethod)
+	defer m.finishRPC(ctx, info.FullMethod, time.Now(), span, &err)
+	return next(srv, streamWithContext{ServerStream: stream, ctx: ctx})
+}
+
+func startRPC(ctx context.Context, method string) (context.Context, trace.Span) {
 	md, _ := metadata.FromIncomingContext(ctx)
 	propagator := otel.GetTextMapPropagator()
 	headers := propagation.MapCarrier{}
@@ -47,56 +70,35 @@ func traceRPC(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grp
 		}
 	}
 	ctx = propagator.Extract(ctx, headers)
+	return otel.Tracer("tripgo/grpc").Start(ctx, method, trace.WithSpanKind(trace.SpanKindServer))
+}
 
-	ctx, span := otel.Tracer("tripgo/grpc").Start(ctx, info.FullMethod, trace.WithSpanKind(trace.SpanKindServer))
+func (m rpcMiddleware) finishRPC(ctx context.Context, method string, started time.Time, span trace.Span, err *error) {
 	defer span.End()
 
-	response, err := next(ctx, req)
-	code := status.Code(err)
+	if failure := recover(); failure != nil {
+		m.log.ErrorContext(ctx, "gRPC panic",
+			slog.String("method", method),
+			slog.Any("panic", failure),
+			slog.String("stack", string(debug.Stack())),
+		)
+		*err = status.Error(codes.Internal, "internal server error")
+	}
+
+	code := status.Code(*err)
 	span.SetAttributes(attribute.Int("rpc.grpc.status_code", int(code)))
 	if code == codes.Internal {
 		span.SetStatus(otelcodes.Error, code.String())
 	}
-	return response, err
-}
 
-func logRPC(log *slog.Logger) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-		started := time.Now()
-		response, err := next(ctx, req)
-		log.InfoContext(ctx, "gRPC request",
-			slog.String("method", info.FullMethod),
-			slog.String("grpc_code", status.Code(err).String()),
-			slog.Duration("duration", time.Since(started)),
-		)
-		return response, err
-	}
-}
-
-func measureRPC(duration metric.Float64Histogram) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
-		started := time.Now()
-		response, err := next(ctx, req)
-		duration.Record(ctx, time.Since(started).Seconds(), metric.WithAttributes(
-			attribute.String("rpc.method", path.Base(info.FullMethod)),
-			attribute.Int("rpc.grpc.status_code", int(status.Code(err))),
-		))
-		return response, err
-	}
-}
-
-func recoverRPC(log *slog.Logger) grpc.UnaryServerInterceptor {
-	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (response any, err error) {
-		defer func() {
-			if failure := recover(); failure != nil {
-				log.ErrorContext(ctx, "gRPC panic",
-					slog.String("method", info.FullMethod),
-					slog.Any("panic", failure),
-					slog.String("stack", string(debug.Stack())),
-				)
-				err = status.Error(codes.Internal, "internal server error")
-			}
-		}()
-		return next(ctx, req)
-	}
+	elapsed := time.Since(started)
+	m.duration.Record(ctx, elapsed.Seconds(), metric.WithAttributes(
+		attribute.String("rpc.method", path.Base(method)),
+		attribute.Int("rpc.grpc.status_code", int(code)),
+	))
+	m.log.InfoContext(ctx, "gRPC request",
+		slog.String("method", method),
+		slog.String("grpc_code", code.String()),
+		slog.Duration("duration", elapsed),
+	)
 }
