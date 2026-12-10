@@ -2,8 +2,9 @@
 package config
 
 import (
-	"log"
+	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
@@ -16,8 +17,18 @@ type Config struct {
 
 	ShutdownTimeout time.Duration `yaml:"shutdown_timeout" env:"SHUTDOWN_TIMEOUT" env-required:"true"`
 
-	HTTPServer HTTPServer `yaml:"http-server"`
-	Database   Database   `yaml:"database"`
+	HTTPServer  HTTPServer `yaml:"http-server"`
+	GRPCAddress string     `env:"GRPC_ADDR" env-required:"true"`
+	Database    Database   `yaml:"database"`
+	Broker      Broker     `yaml:"broker"`
+
+	PositionStaleAfter    time.Duration `env:"POSITION_STALE_AFTER" env-default:"60s"`
+	PositionCheckInterval time.Duration `env:"POSITION_CHECK_INTERVAL" env-default:"30s"`
+
+	PositionWorkers    int           `env:"POSITION_WORKERS" env-default:"4"`
+	PositionQueueSize  int           `env:"POSITION_QUEUE_SIZE" env-default:"100"`
+	PushGRPCAddress    string        `env:"PUSH_GRPC_ADDR" env-required:"true"`
+	PushRequestTimeout time.Duration `env:"PUSH_REQUEST_TIMEOUT" env-default:"1s"`
 }
 
 // HTTPServer — настройки HTTP-сервера.
@@ -30,6 +41,17 @@ type HTTPServer struct {
 	IdleTimeout       time.Duration `yaml:"idle_timeout" env:"HTTP_IDLE_TIMEOUT" env-default:"60s"`
 }
 
+// Broker — настройки подключения к Redpanda и топиков.
+type Broker struct {
+	Brokers          []string      `env:"BROKER_BROKERS" env-required:"true" env-separator:","`
+	EventsTopic      string        `env:"TRIP_EVENTS_TOPIC" env-default:"trip.events.v1"`
+	CommandsTopic    string        `env:"TRIP_COMMANDS_TOPIC" env-default:"trip.commands.v1"`
+	CommandsDLQTopic string        `env:"TRIP_COMMANDS_DLQ_TOPIC" env-default:"trip.commands.v1.dlq"`
+	ConsumerGroup    string        `env:"CONSUMER_GROUP" env-default:"trip-service"`
+	PublishTimeout   time.Duration `env:"BROKER_PUBLISH_TIMEOUT" env-default:"1s"`
+	CommitTimeout    time.Duration `env:"BROKER_COMMIT_TIMEOUT" env-default:"1s"`
+}
+
 // Database — настройки подключения к PostgreSQL.
 type Database struct {
 	URL             string        `yaml:"url" env:"DATABASE_URL" env-required:"true"`
@@ -40,25 +62,98 @@ type Database struct {
 	QueryTimeout    time.Duration `yaml:"query_timeout" env:"DATABASE_QUERY_TIMEOUT" env-required:"true"`
 }
 
-// MustLoad читает YAML-файл CONFIG_PATH, если он задан, и затем переменные окружения.
+// Load читает YAML-файл CONFIG_PATH, если он задан, и затем переменные окружения.
 // Переменные окружения перекрывают значения из файла.
-func MustLoad() *Config {
+func Load() (*Config, error) {
 	var cfg Config
 
 	configPath := os.Getenv("CONFIG_PATH")
-	if _, err := os.Stat(configPath); configPath == "" || os.IsNotExist(err) {
-		log.Printf("config file %q not found, loading config from environment only", configPath)
-
+	if configPath == "" {
 		if err := cleanenv.ReadEnv(&cfg); err != nil {
-			log.Fatalf("failed to load config from environment: %v", err)
+			return nil, fmt.Errorf("load config from environment: %w", err)
 		}
-
-		return &cfg
+		return validate(&cfg)
 	}
 
+	// #nosec G703 -- CONFIG_PATH is an operator-provided path to the service configuration.
+	if _, err := os.Stat(configPath); os.IsNotExist(err) {
+		if readErr := cleanenv.ReadEnv(&cfg); readErr != nil {
+			return nil, fmt.Errorf("load config from environment: %w", readErr)
+		}
+		return validate(&cfg)
+	} else if err != nil {
+		return nil, fmt.Errorf("inspect config %q: %w", configPath, err)
+	}
 	if err := cleanenv.ReadConfig(configPath, &cfg); err != nil {
-		log.Fatalf("failed to load config from %q and environment: %v", configPath, err)
+		return nil, fmt.Errorf("load config from %q and environment: %w", configPath, err)
 	}
 
-	return &cfg
+	return validate(&cfg)
+}
+
+func validate(cfg *Config) (*Config, error) {
+	for _, value := range []struct {
+		name     string
+		duration time.Duration
+	}{
+		{"SHUTDOWN_TIMEOUT", cfg.ShutdownTimeout},
+		{"HTTP_READ_HEADER_TIMEOUT", cfg.HTTPServer.ReadHeaderTimeout},
+		{"HTTP_READ_TIMEOUT", cfg.HTTPServer.ReadTimeout},
+		{"HTTP_WRITE_TIMEOUT", cfg.HTTPServer.WriteTimeout},
+		{"HTTP_IDLE_TIMEOUT", cfg.HTTPServer.IdleTimeout},
+		{"DATABASE_MAX_CONN_LIFETIME", cfg.Database.MaxConnLifetime},
+		{"DATABASE_CONNECT_TIMEOUT", cfg.Database.ConnectTimeout},
+		{"DATABASE_QUERY_TIMEOUT", cfg.Database.QueryTimeout},
+		{"POSITION_STALE_AFTER", cfg.PositionStaleAfter},
+		{"POSITION_CHECK_INTERVAL", cfg.PositionCheckInterval},
+		{"PUSH_REQUEST_TIMEOUT", cfg.PushRequestTimeout},
+		{"BROKER_PUBLISH_TIMEOUT", cfg.Broker.PublishTimeout},
+		{"BROKER_COMMIT_TIMEOUT", cfg.Broker.CommitTimeout},
+	} {
+		if value.duration <= 0 {
+			return nil, fmt.Errorf("%s must be positive", value.name)
+		}
+	}
+	if cfg.PositionWorkers <= 0 {
+		return nil, fmt.Errorf("POSITION_WORKERS must be positive")
+	}
+	if cfg.PositionQueueSize <= 0 {
+		return nil, fmt.Errorf("POSITION_QUEUE_SIZE must be positive")
+	}
+	if cfg.Database.MaxConns <= 0 {
+		return nil, fmt.Errorf("DATABASE_MAX_CONNS must be positive")
+	}
+	if cfg.Database.MinConns < 0 || cfg.Database.MinConns > cfg.Database.MaxConns {
+		return nil, fmt.Errorf("DATABASE_MIN_CONNS must be between 0 and DATABASE_MAX_CONNS")
+	}
+	if len(cfg.Broker.Brokers) == 0 {
+		return nil, fmt.Errorf("BROKER_BROKERS must contain at least one address")
+	}
+	for i, address := range cfg.Broker.Brokers {
+		address = strings.TrimSpace(address)
+		if address == "" {
+			return nil, fmt.Errorf("BROKER_BROKERS contains an empty address")
+		}
+		cfg.Broker.Brokers[i] = address
+	}
+	for _, setting := range []struct {
+		name  string
+		value string
+	}{
+		{"TRIP_EVENTS_TOPIC", cfg.Broker.EventsTopic},
+		{"TRIP_COMMANDS_TOPIC", cfg.Broker.CommandsTopic},
+		{"TRIP_COMMANDS_DLQ_TOPIC", cfg.Broker.CommandsDLQTopic},
+		{"CONSUMER_GROUP", cfg.Broker.ConsumerGroup},
+	} {
+		if strings.TrimSpace(setting.value) == "" {
+			return nil, fmt.Errorf("%s must not be empty", setting.name)
+		}
+	}
+
+	if cfg.Broker.EventsTopic == cfg.Broker.CommandsTopic ||
+		cfg.Broker.EventsTopic == cfg.Broker.CommandsDLQTopic ||
+		cfg.Broker.CommandsTopic == cfg.Broker.CommandsDLQTopic {
+		return nil, fmt.Errorf("TRIP_EVENTS_TOPIC, TRIP_COMMANDS_TOPIC and TRIP_COMMANDS_DLQ_TOPIC must be distinct")
+	}
+	return cfg, nil
 }
