@@ -36,5 +36,6 @@ func (h *Handler) Handle(ctx context.Context, req *tripv1.FinishTripRequest) (*t
 	if err != nil {
 		return nil, domainerror.Status(ctx, h.log, err)
 	}
+	h.log.InfoContext(ctx, "trip completed", slog.String("trip_id", value.ID.String()))
 	return convert.Trip(value), nil
 }

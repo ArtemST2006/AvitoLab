@@ -12,6 +12,7 @@ import (
 	grpchealth "google.golang.org/grpc/health"
 
 	"github.com/ArtemST2006/AvitoLab/internal/config"
+	"github.com/ArtemST2006/AvitoLab/internal/consumer/tripcommands"
 	"github.com/ArtemST2006/AvitoLab/internal/gateway/push"
 	grpctrip "github.com/ArtemST2006/AvitoLab/internal/grpc/trip"
 	grpcaddposition "github.com/ArtemST2006/AvitoLab/internal/grpc/trip/addposition"
@@ -27,6 +28,7 @@ import (
 	httpcreate "github.com/ArtemST2006/AvitoLab/internal/http/trip/create"
 	httpfinish "github.com/ArtemST2006/AvitoLab/internal/http/trip/finish"
 	httpget "github.com/ArtemST2006/AvitoLab/internal/http/trip/get"
+	"github.com/ArtemST2006/AvitoLab/internal/infra/kafka"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/postgres"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/postgres/transaction"
 	"github.com/ArtemST2006/AvitoLab/internal/infra/telemetry"
@@ -145,9 +147,39 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		cfg.Database.QueryTimeout,
 	)
 
+	eventProducer, err := kafka.NewProducer(
+		cfg.Broker.Brokers,
+		cfg.Broker.EventsTopic,
+		cfg.Broker.PublishTimeout,
+	)
+	if err != nil {
+		_ = positionGauges.Unregister()
+		_ = activeTrips.Unregister()
+		pushGateway.Close()
+		pool.Close()
+		cleanupTelemetry()
+		return nil, fmt.Errorf("initialize trip events producer: %w", err)
+	}
+
+	cleanupBrokerStartup := func() {
+		eventProducer.Close()
+		_ = positionGauges.Unregister()
+		_ = activeTrips.Unregister()
+		pushGateway.Close()
+		pool.Close()
+		cleanupTelemetry()
+	}
+
 	createUC := usecreate.New(repo, repo, tx, tripMetrics)
+	commandHandler := tripcommands.New(createUC, cfg.Database.QueryTimeout)
+	handleRecord, err := commandHandler.WithDLQ(eventProducer, cfg.Broker.CommandsDLQTopic, log)
+	if err != nil {
+		cleanupBrokerStartup()
+		return nil, fmt.Errorf("initialize trip commands handler: %w", err)
+	}
+
 	getUC := useget.New(repo)
-	finishUC := usefinish.New(repo, tx, tripMetrics)
+	finishUC := usefinish.WithEventPublishing(usefinish.New(repo, tx, tripMetrics), eventProducer, log)
 	savePositionUC := usesaveposition.New(positions, repo, tx)
 	listPositionsUC := uselistposition.New(repo, positions)
 
@@ -161,11 +193,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		ListPositions: httplistposition.New(listPositionsUC, log, cfg.Database.QueryTimeout),
 	})
 	if err != nil {
-		_ = positionGauges.Unregister()
-		_ = activeTrips.Unregister()
-		pushGateway.Close()
-		pool.Close()
-		cleanupTelemetry()
+		cleanupBrokerStartup()
 		return nil, fmt.Errorf("initialize HTTP router: %w", err)
 	}
 
@@ -181,6 +209,14 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	workerCtx, cancelWorkers := context.WithCancel(context.Background())
 	scannerCtx, cancelScanner := context.WithCancel(context.Background())
 	scannerDone := make(chan struct{})
+
+	pollCtx, stopPolling := context.WithCancel(ctx)
+	consumerCtx, cancelConsumer := context.WithCancel(context.WithoutCancel(ctx))
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		kafka.RunConsumer(pollCtx, consumerCtx, cfg.Broker, handleRecord, log)
+	}()
 
 	positionPool.Start(workerCtx)
 	go func() {
@@ -200,7 +236,16 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 		GRPCHealth: grpcHealth,
 		Log:        log,
 		close: func(ctx context.Context) error {
+			stopPolling()
 			cancelScanner()
+			defer cancelConsumer()
+
+			select {
+			case <-consumerDone:
+			case <-ctx.Done():
+				cancelWorkers()
+				return fmt.Errorf("stop trip commands consumer: %w", ctx.Err())
+			}
 			<-scannerDone
 
 			positionQueue.Close()
@@ -212,6 +257,7 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 				cancelWorkers()
 			}
 			pushGateway.Close()
+			eventProducer.Close()
 
 			unregisterErr := errors.Join(positionGauges.Unregister(), activeTrips.Unregister())
 			telemetryErr := shutdown(ctx)

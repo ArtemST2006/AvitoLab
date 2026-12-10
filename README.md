@@ -41,10 +41,11 @@ make run
 | `make migrate-create NAME=...` | создать новую SQL-миграцию |
 | `make format` / `make lint` | форматирование и линтеры |
 | `make test` | запустить тесты с `-race -count=2` и показать итоговое покрытие |
-| `make test-integration` | дважды проверить репозитории и сохранение координат с реальным PostgreSQL и `-race` |
+| `make test-integration` | дважды проверить PostgreSQL и обработку команд через Redpanda с `-race` |
 
-Для интеграционных тестов нужен PostgreSQL из `tripgoctl environment start` и
-применённые миграции. `Makefile` читает `DATABASE_URL` из `.env`:
+Для интеграционных тестов нужны PostgreSQL и Redpanda из
+`tripgoctl environment start` и применённые миграции. `Makefile` читает
+`DATABASE_URL` и `BROKER_BROKERS` из `.env`.
 
 ```bash
 make migrate
@@ -54,8 +55,9 @@ make test-integration
 Каждый интеграционный тест создаёт записи со своими UUID и удаляет их после
 выполнения. Unit-тесты покрывают доменные переходы и валидацию, сценарии usecase
 с `gomock`, маппинг ошибок в `Problem` и HTTP-обработчики через `httptest`.
-Интеграционные тесты проверяют репозиторий и полный откат двух `INSERT` при
-ошибке. Моки находятся в `mocks_test.go` рядом с пакетами и обновляются через
+Интеграционные тесты проверяют репозиторий, откат при ошибке и обработку команд
+из Kafka с проверкой БД, DLQ и коммита оффсета. Тест команд создаёт временные
+топики и consumer-группу и удаляет их после прогона. Моки обновляются через
 `make generate`.
 
 Результаты мутационного тестирования домена и usecase — в [отчёте](docs/mutation-testing.md).
@@ -97,6 +99,13 @@ make test-integration
 | `POSITION_QUEUE_SIZE` | нет | `100` | ёмкость очереди запросов |
 | `PUSH_GRPC_ADDR` | да | — | gRPC-адрес Push Service из `.env`, созданного `tripgoctl` |
 | `PUSH_REQUEST_TIMEOUT` | нет | `1s` | таймаут одной попытки запроса в Push Service |
+| `BROKER_BROKERS` | да | — | адреса брокеров Redpanda через запятую, из `.env`, созданного `tripgoctl` |
+| `BROKER_PUBLISH_TIMEOUT` | нет | `1s` | таймаут публикации события |
+| `BROKER_COMMIT_TIMEOUT` | нет | `1s` | таймаут коммита оффсетов и выхода из consumer-группы |
+| `TRIP_EVENTS_TOPIC` | нет | `trip.events.v1` | топик событий поездок |
+| `TRIP_COMMANDS_TOPIC` | нет | `trip.commands.v1` | топик команд создания поездок |
+| `TRIP_COMMANDS_DLQ_TOPIC` | нет | `trip.commands.v1.dlq` | топик необработанных команд |
+| `CONSUMER_GROUP` | нет | `trip-service` | группа consumer |
 
 Пример значений — в [`.env.example`](.env.example).
 
@@ -164,6 +173,19 @@ make dashboard
 | `GET /api/v1/trips/{tripId}/positions` | `200`, `400`, `404 trip_not_found`, `500` |
 | `GET /health` | `200`, пока процесс жив; в БД не ходит |
 | `GET /ready` | `200`, если БД доступна, иначе `503` |
+
+## Событие завершения поездки
+
+После коммита завершения поездки сервис публикует `TripCompletedEvent` в
+`trip.events.v1`. Событие содержит JSON, ключ `trip_id` и заголовки `event_type`,
+`event_id`, `content-type`. Спан `publish` продолжает трейс HTTP- или gRPC-запроса,
+его контекст передаётся в заголовке `traceparent`.
+
+Событие может потеряться, если процесс остановится между коммитом и отправкой
+или брокер не примет сообщение. При ошибке публикации сервис пишет `Error` и
+увеличивает `tripgo.events.published{result="error"}`. Поездка уже завершена,
+HTTP-клиент получает `200`. Длительность отправки измеряет
+`messaging.publish.duration`.
 
 ## Опрос устаревших поездок
 

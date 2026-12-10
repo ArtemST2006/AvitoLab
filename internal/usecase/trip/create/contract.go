@@ -16,6 +16,8 @@ type tripRepository interface {
 	Insert(context.Context, *trip.Trip) error
 	AppendStatus(context.Context, uuid.UUID, *trip.Status, trip.Status, time.Time) error
 	Get(context.Context, uuid.UUID) (*trip.Trip, error)
+	HasProcessedCommand(context.Context, uuid.UUID) (bool, error)
+	RecordProcessedCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error)
 }
 
 type idempotencyRepository interface {

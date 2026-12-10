@@ -37,6 +37,9 @@ func (h *Handler) Handle(ctx context.Context, req *tripv1.CreateTripRequest) (*t
 	if err != nil {
 		return nil, domainerror.Status(ctx, h.log, err)
 	}
+	if !result.Replayed {
+		h.log.InfoContext(ctx, "trip created", slog.String("trip_id", result.Trip.ID.String()))
+	}
 	return convert.Trip(result.Trip), nil
 }
 

@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/ilyakaznacheev/cleanenv"
@@ -19,6 +20,7 @@ type Config struct {
 	HTTPServer  HTTPServer `yaml:"http-server"`
 	GRPCAddress string     `env:"GRPC_ADDR" env-required:"true"`
 	Database    Database   `yaml:"database"`
+	Broker      Broker     `yaml:"broker"`
 
 	PositionStaleAfter    time.Duration `env:"POSITION_STALE_AFTER" env-default:"60s"`
 	PositionCheckInterval time.Duration `env:"POSITION_CHECK_INTERVAL" env-default:"30s"`
@@ -37,6 +39,17 @@ type HTTPServer struct {
 	ReadTimeout       time.Duration `yaml:"read_timeout" env:"HTTP_READ_TIMEOUT" env-default:"10s"`
 	WriteTimeout      time.Duration `yaml:"write_timeout" env:"HTTP_WRITE_TIMEOUT" env-default:"10s"`
 	IdleTimeout       time.Duration `yaml:"idle_timeout" env:"HTTP_IDLE_TIMEOUT" env-default:"60s"`
+}
+
+// Broker — настройки подключения к Redpanda и топиков.
+type Broker struct {
+	Brokers          []string      `env:"BROKER_BROKERS" env-required:"true" env-separator:","`
+	EventsTopic      string        `env:"TRIP_EVENTS_TOPIC" env-default:"trip.events.v1"`
+	CommandsTopic    string        `env:"TRIP_COMMANDS_TOPIC" env-default:"trip.commands.v1"`
+	CommandsDLQTopic string        `env:"TRIP_COMMANDS_DLQ_TOPIC" env-default:"trip.commands.v1.dlq"`
+	ConsumerGroup    string        `env:"CONSUMER_GROUP" env-default:"trip-service"`
+	PublishTimeout   time.Duration `env:"BROKER_PUBLISH_TIMEOUT" env-default:"1s"`
+	CommitTimeout    time.Duration `env:"BROKER_COMMIT_TIMEOUT" env-default:"1s"`
 }
 
 // Database — настройки подключения к PostgreSQL.
@@ -94,6 +107,8 @@ func validate(cfg *Config) (*Config, error) {
 		{"POSITION_STALE_AFTER", cfg.PositionStaleAfter},
 		{"POSITION_CHECK_INTERVAL", cfg.PositionCheckInterval},
 		{"PUSH_REQUEST_TIMEOUT", cfg.PushRequestTimeout},
+		{"BROKER_PUBLISH_TIMEOUT", cfg.Broker.PublishTimeout},
+		{"BROKER_COMMIT_TIMEOUT", cfg.Broker.CommitTimeout},
 	} {
 		if value.duration <= 0 {
 			return nil, fmt.Errorf("%s must be positive", value.name)
@@ -110,6 +125,35 @@ func validate(cfg *Config) (*Config, error) {
 	}
 	if cfg.Database.MinConns < 0 || cfg.Database.MinConns > cfg.Database.MaxConns {
 		return nil, fmt.Errorf("DATABASE_MIN_CONNS must be between 0 and DATABASE_MAX_CONNS")
+	}
+	if len(cfg.Broker.Brokers) == 0 {
+		return nil, fmt.Errorf("BROKER_BROKERS must contain at least one address")
+	}
+	for i, address := range cfg.Broker.Brokers {
+		address = strings.TrimSpace(address)
+		if address == "" {
+			return nil, fmt.Errorf("BROKER_BROKERS contains an empty address")
+		}
+		cfg.Broker.Brokers[i] = address
+	}
+	for _, setting := range []struct {
+		name  string
+		value string
+	}{
+		{"TRIP_EVENTS_TOPIC", cfg.Broker.EventsTopic},
+		{"TRIP_COMMANDS_TOPIC", cfg.Broker.CommandsTopic},
+		{"TRIP_COMMANDS_DLQ_TOPIC", cfg.Broker.CommandsDLQTopic},
+		{"CONSUMER_GROUP", cfg.Broker.ConsumerGroup},
+	} {
+		if strings.TrimSpace(setting.value) == "" {
+			return nil, fmt.Errorf("%s must not be empty", setting.name)
+		}
+	}
+
+	if cfg.Broker.EventsTopic == cfg.Broker.CommandsTopic ||
+		cfg.Broker.EventsTopic == cfg.Broker.CommandsDLQTopic ||
+		cfg.Broker.CommandsTopic == cfg.Broker.CommandsDLQTopic {
+		return nil, fmt.Errorf("TRIP_EVENTS_TOPIC, TRIP_COMMANDS_TOPIC and TRIP_COMMANDS_DLQ_TOPIC must be distinct")
 	}
 	return cfg, nil
 }

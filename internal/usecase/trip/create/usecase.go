@@ -40,8 +40,7 @@ func New(trips tripRepository, keys idempotencyRepository, tx txManager, metrics
 func (u *UseCase) Execute(ctx context.Context, input model.CreateTripInput) (model.CreateTripResult, error) {
 	now := u.now().UTC()
 	data := input.Data
-	entity, err := trip.New(uuid.New(), data.UserID, data.DriverID,
-		trip.Coordinates(data.StartPoint), trip.Coordinates(data.EndPoint), data.Price, now)
+	entity, err := newTrip(data, now)
 	if err != nil {
 		return model.CreateTripResult{}, err
 	}
@@ -79,13 +78,10 @@ func (u *UseCase) Execute(ctx context.Context, input model.CreateTripInput) (mod
 			}
 		}
 
-		if insertErr := u.trips.Insert(ctx, entity); insertErr != nil {
-			return insertErr
+		if saveErr := u.saveTrip(ctx, entity); saveErr != nil {
+			return saveErr
 		}
 		state := entity.Snapshot()
-		if historyErr := u.trips.AppendStatus(ctx, state.ID, nil, state.Status, state.StartedAt); historyErr != nil {
-			return historyErr
-		}
 		if input.IdempotencyKey != nil {
 			if linkErr := u.keys.LinkIdempotency(ctx, *input.IdempotencyKey, state.ID); linkErr != nil {
 				return linkErr
@@ -114,4 +110,19 @@ func (u *UseCase) replay(ctx context.Context, record model.IdempotencyRecord, bo
 	result.Trip = model.FromDomain(entity)
 	result.Replayed = true
 	return nil
+}
+
+func newTrip(data model.TripData, now time.Time) (*trip.Trip, error) {
+	return trip.New(
+		uuid.New(), data.UserID, data.DriverID,
+		trip.Coordinates(data.StartPoint), trip.Coordinates(data.EndPoint), data.Price, now,
+	)
+}
+
+func (u *UseCase) saveTrip(ctx context.Context, entity *trip.Trip) error {
+	if err := u.trips.Insert(ctx, entity); err != nil {
+		return err
+	}
+	state := entity.Snapshot()
+	return u.trips.AppendStatus(ctx, state.ID, nil, state.Status, state.StartedAt)
 }

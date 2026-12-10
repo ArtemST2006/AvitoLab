@@ -73,6 +73,21 @@ func (mr *MocktripRepositoryMockRecorder) Get(arg0, arg1 any) *gomock.Call {
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Get", reflect.TypeOf((*MocktripRepository)(nil).Get), arg0, arg1)
 }
 
+// HasProcessedCommand mocks base method.
+func (m *MocktripRepository) HasProcessedCommand(arg0 context.Context, arg1 uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "HasProcessedCommand", arg0, arg1)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// HasProcessedCommand indicates an expected call of HasProcessedCommand.
+func (mr *MocktripRepositoryMockRecorder) HasProcessedCommand(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "HasProcessedCommand", reflect.TypeOf((*MocktripRepository)(nil).HasProcessedCommand), arg0, arg1)
+}
+
 // Insert mocks base method.
 func (m *MocktripRepository) Insert(arg0 context.Context, arg1 *trip.Trip) error {
 	m.ctrl.T.Helper()
@@ -85,6 +100,21 @@ func (m *MocktripRepository) Insert(arg0 context.Context, arg1 *trip.Trip) error
 func (mr *MocktripRepositoryMockRecorder) Insert(arg0, arg1 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Insert", reflect.TypeOf((*MocktripRepository)(nil).Insert), arg0, arg1)
+}
+
+// RecordProcessedCommand mocks base method.
+func (m *MocktripRepository) RecordProcessedCommand(ctx context.Context, commandID, tripID uuid.UUID) (bool, error) {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "RecordProcessedCommand", ctx, commandID, tripID)
+	ret0, _ := ret[0].(bool)
+	ret1, _ := ret[1].(error)
+	return ret0, ret1
+}
+
+// RecordProcessedCommand indicates an expected call of RecordProcessedCommand.
+func (mr *MocktripRepositoryMockRecorder) RecordProcessedCommand(ctx, commandID, tripID any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "RecordProcessedCommand", reflect.TypeOf((*MocktripRepository)(nil).RecordProcessedCommand), ctx, commandID, tripID)
 }
 
 // MockidempotencyRepository is a mock of idempotencyRepository interface.
