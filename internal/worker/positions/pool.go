@@ -2,7 +2,9 @@ package positions
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,7 +81,11 @@ func (p *Pool) runWorker(ctx context.Context, number int) {
 func (p *Pool) process(ctx context.Context, task queuedTrip) {
 	defer p.queue.finish(task)
 
-	if ctx.Err() != nil || !p.queue.isCurrent(task) {
+	if ctx.Err() != nil {
+		return
+	}
+	if !p.queue.isCurrent(task) {
+		p.metrics.Cancelled(ctx)
 		return
 	}
 
@@ -97,9 +103,21 @@ func (p *Pool) process(ctx context.Context, task queuedTrip) {
 	defer cancel()
 
 	started := time.Now()
-	err := p.requester.RequestPosition(requestCtx, task.trip.DriverID, task.trip.TripID)
 	result := "success"
-	if err != nil {
+	defer func() {
+		if value := recover(); value != nil {
+			result = "error"
+			span.RecordError(errors.New("position request panic"))
+			span.SetStatus(codes.Error, "panic")
+			p.log.ErrorContext(requestCtx, "position request panic",
+				slog.String("trip_id", task.trip.TripID.String()),
+				slog.Any("panic", value),
+				slog.String("stack", string(debug.Stack())))
+		}
+		p.metrics.Request(ctx, result, time.Since(started))
+	}()
+
+	if err := p.requester.RequestPosition(requestCtx, task.trip.DriverID, task.trip.TripID); err != nil {
 		result = "error"
 		span.RecordError(err)
 		span.SetStatus(codes.Error, err.Error())
@@ -107,7 +125,6 @@ func (p *Pool) process(ctx context.Context, task queuedTrip) {
 			slog.String("trip_id", task.trip.TripID.String()),
 			slog.Any("error", err))
 	}
-	p.metrics.Request(ctx, result, time.Since(started))
 }
 
 // Wait waits for all workers to exit or for ctx to end.

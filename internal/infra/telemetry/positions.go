@@ -9,7 +9,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 )
 
-// PositionMetrics records committed positions and Push Service attempts.
+// PositionMetrics records committed positions and position request outcomes.
 type PositionMetrics struct {
 	saved    metric.Int64Counter
 	requests metric.Int64Counter

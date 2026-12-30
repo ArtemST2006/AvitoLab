@@ -41,19 +41,6 @@ func (m *checkMetricsRecorder) Record(_ context.Context, result string) {
 	m.results <- result
 }
 
-type requestMetricsRecorder struct {
-	results chan string
-	dropped chan struct{}
-}
-
-func (m *requestMetricsRecorder) Dropped(context.Context) {
-	m.dropped <- struct{}{}
-}
-
-func (m *requestMetricsRecorder) Request(_ context.Context, result string, _ time.Duration) {
-	m.results <- result
-}
-
 func receiveTestValue[T any](t *testing.T, values <-chan T) T {
 	t.Helper()
 	select {
@@ -76,11 +63,8 @@ func TestScannerRecordsQueuedDuplicateAndDropped(t *testing.T) {
 	})
 	queue := NewQueue(1)
 	checks := &checkMetricsRecorder{results: make(chan string, 4)}
-	requests := &requestMetricsRecorder{
-		results: make(chan string, 1), dropped: make(chan struct{}, 2),
-	}
 	ticker := newManualTicker()
-	scanner := NewScanner(repo, queue, checks, requests, slog.Default(),
+	scanner := NewScanner(repo, queue, checks, slog.Default(),
 		time.Hour, time.Minute, time.Second,
 		WithTickerFactory(func(time.Duration) Ticker { return ticker }))
 	ctx, cancel := context.WithCancel(context.Background())
@@ -94,12 +78,10 @@ func TestScannerRecordsQueuedDuplicateAndDropped(t *testing.T) {
 	ticker.ticks <- time.Now()
 	require.Equal(t, string(Queued), receiveTestValue(t, checks.results))
 	require.Equal(t, string(Dropped), receiveTestValue(t, checks.results))
-	receiveTestValue(t, requests.dropped)
 
 	ticker.ticks <- time.Now()
 	require.Equal(t, string(Duplicate), receiveTestValue(t, checks.results))
 	require.Equal(t, string(Dropped), receiveTestValue(t, checks.results))
-	receiveTestValue(t, requests.dropped)
 	require.EqualValues(t, 1, queue.Size())
 
 	cancel()
@@ -130,7 +112,6 @@ func TestScannerDoesNotOverlapTicks(t *testing.T) {
 	ticker := newManualTicker()
 	scanner := NewScanner(repo, NewQueue(1),
 		&checkMetricsRecorder{results: make(chan string, 1)},
-		&requestMetricsRecorder{results: make(chan string, 1), dropped: make(chan struct{}, 1)},
 		slog.Default(), time.Hour, time.Minute, time.Second,
 		WithTickerFactory(func(time.Duration) Ticker { return ticker }))
 	ctx, cancel := context.WithCancel(context.Background())

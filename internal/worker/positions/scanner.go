@@ -32,7 +32,6 @@ type Scanner struct {
 	trips        staleTripRepository
 	queue        enqueuer
 	metrics      staleCheckMetrics
-	requests     requestMetrics
 	log          *slog.Logger
 	interval     time.Duration
 	staleAfter   time.Duration
@@ -45,13 +44,12 @@ func NewScanner(
 	trips staleTripRepository,
 	queue enqueuer,
 	metrics staleCheckMetrics,
-	requests requestMetrics,
 	log *slog.Logger,
 	interval, staleAfter, queryTimeout time.Duration,
 	options ...ScannerOption,
 ) *Scanner {
 	scanner := &Scanner{
-		trips: trips, queue: queue, metrics: metrics, requests: requests, log: log,
+		trips: trips, queue: queue, metrics: metrics, log: log,
 		interval: interval, staleAfter: staleAfter, queryTimeout: queryTimeout,
 		newTicker: func(interval time.Duration) Ticker { return realTicker{time.NewTicker(interval)} },
 	}
@@ -103,7 +101,6 @@ func (s *Scanner) scan(ctx context.Context) {
 		result := s.queue.TryEnqueue(ctx, trip)
 		s.metrics.Record(ctx, string(result))
 		if result == Dropped {
-			s.requests.Dropped(ctx)
 			s.log.WarnContext(ctx, "position request queue is full",
 				slog.String("trip_id", trip.TripID.String()))
 		}
