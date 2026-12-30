@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/ArtemST2006/AvitoLab/internal/domain/trip"
+	"github.com/ArtemST2006/AvitoLab/internal/model"
 )
 
 //go:generate go tool mockgen -source=contract.go -destination=mocks_test.go -package=finish_test
@@ -23,4 +24,8 @@ type txManager interface {
 
 type tripMetrics interface {
 	Completed(context.Context)
+}
+
+type completionPublisher interface {
+	PublishTripCompleted(context.Context, model.Trip) error
 }

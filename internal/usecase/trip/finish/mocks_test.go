@@ -15,6 +15,7 @@ import (
 	time "time"
 
 	trip "github.com/ArtemST2006/AvitoLab/internal/domain/trip"
+	model "github.com/ArtemST2006/AvitoLab/internal/model"
 	uuid "github.com/google/uuid"
 	gomock "go.uber.org/mock/gomock"
 )
@@ -158,4 +159,42 @@ func (m *MocktripMetrics) Completed(arg0 context.Context) {
 func (mr *MocktripMetricsMockRecorder) Completed(arg0 any) *gomock.Call {
 	mr.mock.ctrl.T.Helper()
 	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "Completed", reflect.TypeOf((*MocktripMetrics)(nil).Completed), arg0)
+}
+
+// MockcompletionPublisher is a mock of completionPublisher interface.
+type MockcompletionPublisher struct {
+	ctrl     *gomock.Controller
+	recorder *MockcompletionPublisherMockRecorder
+	isgomock struct{}
+}
+
+// MockcompletionPublisherMockRecorder is the mock recorder for MockcompletionPublisher.
+type MockcompletionPublisherMockRecorder struct {
+	mock *MockcompletionPublisher
+}
+
+// NewMockcompletionPublisher creates a new mock instance.
+func NewMockcompletionPublisher(ctrl *gomock.Controller) *MockcompletionPublisher {
+	mock := &MockcompletionPublisher{ctrl: ctrl}
+	mock.recorder = &MockcompletionPublisherMockRecorder{mock}
+	return mock
+}
+
+// EXPECT returns an object that allows the caller to indicate expected use.
+func (m *MockcompletionPublisher) EXPECT() *MockcompletionPublisherMockRecorder {
+	return m.recorder
+}
+
+// PublishTripCompleted mocks base method.
+func (m *MockcompletionPublisher) PublishTripCompleted(arg0 context.Context, arg1 model.Trip) error {
+	m.ctrl.T.Helper()
+	ret := m.ctrl.Call(m, "PublishTripCompleted", arg0, arg1)
+	ret0, _ := ret[0].(error)
+	return ret0
+}
+
+// PublishTripCompleted indicates an expected call of PublishTripCompleted.
+func (mr *MockcompletionPublisherMockRecorder) PublishTripCompleted(arg0, arg1 any) *gomock.Call {
+	mr.mock.ctrl.T.Helper()
+	return mr.mock.ctrl.RecordCallWithMethodType(mr.mock, "PublishTripCompleted", reflect.TypeOf((*MockcompletionPublisher)(nil).PublishTripCompleted), arg0, arg1)
 }

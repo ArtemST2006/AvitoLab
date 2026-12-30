@@ -13,6 +13,7 @@ import (
 	httpposition "github.com/ArtemST2006/AvitoLab/internal/http/position"
 )
 
+// Handler serves the HTTP endpoint for adding a trip position.
 type Handler struct {
 	usecase usecase
 	metrics positionMetrics
@@ -26,6 +27,7 @@ func New(usecase usecase, queue positionQueue, metrics positionMetrics, log *slo
 	return &Handler{usecase: usecase, metrics: metrics, log: log, timeout: timeout, queue: queue}
 }
 
+// Handle saves the reported position and responds with the stored point.
 func (h *Handler) Handle(w http.ResponseWriter, r *http.Request, id api.TripId) {
 	body, ok := validatedBody(r)
 	if !ok {

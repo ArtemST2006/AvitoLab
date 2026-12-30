@@ -4,13 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/ArtemST2006/AvitoLab/internal/domain/trip"
 	api "github.com/ArtemST2006/AvitoLab/internal/generated"
 	"github.com/ArtemST2006/AvitoLab/internal/http/domainerror"
 )
@@ -35,8 +35,8 @@ func ValidateBody(log *slog.Logger) api.MiddlewareFunc {
 				writeBadRequest(w, r, log, err)
 				return
 			}
-			if data.RecordedAt.After(time.Now().Add(time.Minute)) {
-				writeBadRequest(w, r, log, fmt.Errorf("recorded_at must not be more than one minute in the future"))
+			if err := trip.ValidatePosition(trip.Coordinates(data.Coordinates), data.RecordedAt, time.Now()); err != nil {
+				writeBadRequest(w, r, log, err)
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(body))

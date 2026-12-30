@@ -17,6 +17,8 @@ type UseCase struct {
 	tx      txManager
 	metrics tripMetrics
 	now     func() time.Time
+
+	onCompleted func(uuid.UUID)
 }
 
 // New constructs the package component.
@@ -26,6 +28,13 @@ func New(trips tripRepository, tx txManager, metrics ...tripMetrics) *UseCase {
 		u.metrics = metrics[0]
 	}
 	return u
+}
+
+// WithCompletionCallback configures a callback for committed completions.
+func (u *UseCase) WithCompletionCallback(onCompleted func(uuid.UUID)) *UseCase {
+	configured := *u
+	configured.onCompleted = onCompleted
+	return &configured
 }
 
 // Execute runs this trip operation.
@@ -53,8 +62,14 @@ func (u *UseCase) Execute(ctx context.Context, id uuid.UUID) (model.Trip, error)
 	if err != nil {
 		return model.Trip{}, err
 	}
+
+	if u.onCompleted != nil {
+		u.onCompleted(result.ID)
+	}
+
 	if u.metrics != nil {
 		u.metrics.Completed(ctx)
 	}
+
 	return result, nil
 }

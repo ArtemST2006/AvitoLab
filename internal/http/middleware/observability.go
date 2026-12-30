@@ -132,6 +132,7 @@ type Metrics struct {
 	match    func(method, path string) string
 }
 
+// NewMetrics creates HTTP request instruments using match to resolve route patterns.
 func NewMetrics(meter metric.Meter, match func(method, path string) string) (*Metrics, error) {
 	duration, err := meter.Float64Histogram("http.server.request.duration", metric.WithUnit("s"))
 	if err != nil {
@@ -144,6 +145,7 @@ func NewMetrics(meter metric.Meter, match func(method, path string) string) (*Me
 	return &Metrics{duration: duration, active: active, match: match}, nil
 }
 
+// Wrap measures request duration and tracks requests in progress.
 func (m *Metrics) Wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		started := time.Now()

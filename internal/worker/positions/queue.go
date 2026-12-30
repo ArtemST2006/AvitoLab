@@ -16,6 +16,7 @@ type queuedTrip struct {
 	scanSpan   trace.SpanContext
 }
 
+// Queue buffers position requests and tracks the current request for each trip.
 type Queue struct {
 	jobs       chan queuedTrip
 	mu         sync.Mutex
@@ -24,6 +25,7 @@ type Queue struct {
 	generation uint64
 }
 
+// NewQueue creates a position request queue with the given capacity.
 func NewQueue(cap int) *Queue {
 	return &Queue{
 		jobs:    make(chan queuedTrip, cap),
@@ -31,6 +33,7 @@ func NewQueue(cap int) *Queue {
 	}
 }
 
+// TryEnqueue attempts to queue a request without waiting for capacity.
 func (q *Queue) TryEnqueue(ctx context.Context, trip model.StaleTrip) EnqueueResult {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -58,6 +61,7 @@ func (q *Queue) TryEnqueue(ctx context.Context, trip model.StaleTrip) EnqueueRes
 	}
 }
 
+// Cancel marks the current request for the trip as obsolete.
 func (q *Queue) Cancel(tripID uuid.UUID) {
 	q.mu.Lock()
 	delete(q.pending, tripID)
@@ -91,6 +95,7 @@ func (q *Queue) Close() {
 	}
 }
 
+// Size returns the number of jobs waiting in the queue.
 func (q *Queue) Size() int64 {
 	return int64(len(q.jobs))
 }

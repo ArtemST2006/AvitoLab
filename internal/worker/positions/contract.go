@@ -7,12 +7,16 @@ import (
 	"github.com/ArtemST2006/AvitoLab/internal/model"
 )
 
+// EnqueueResult describes the outcome of submitting a position request.
 type EnqueueResult string
 
 const (
-	Queued    EnqueueResult = "queued"
+	// Queued means the request was accepted.
+	Queued EnqueueResult = "queued"
+	// Duplicate means the trip already has a pending request.
 	Duplicate EnqueueResult = "duplicate"
-	Dropped   EnqueueResult = "dropped"
+	// Dropped means the queue was full or closed.
+	Dropped EnqueueResult = "dropped"
 )
 
 type staleTripRepository interface {
